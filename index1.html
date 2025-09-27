@@ -1,0 +1,500 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>The Resource Drain</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom CSS for a dark, futuristic theme */
+        body { font-family: 'Inter', sans-serif; background-color: #0F0F23; color: #E0E0FF; display: flex; justify-content: center; align-items: center; min-height: 100vh; margin: 0; overflow: hidden; }
+        #game-container { display: flex; flex-direction: column; align-items: center; padding: 20px; max-width: 100%; width: 800px; }
+        #gameCanvas { background-color: #1A1A33; border: 4px solid #4CAF50; box-shadow: 0 0 25px rgba(76, 175, 80, 0.6); border-radius: 12px; touch-action: none; }
+        #resource-panel { display: flex; justify-content: space-around; width: 100%; max-width: 600px; margin: 20px 0; }
+        .resource-bar-container { width: 30%; text-align: center; }
+        .resource-bar { height: 20px; background-color: #333; border-radius: 5px; overflow: hidden; margin-top: 5px; border: 1px solid rgba(255, 255, 255, 0.2); }
+        .resource-fill { height: 100%; transition: width 0.1s linear; }
+        #health-fill { background-color: #FF6B6B; }
+        #energy-fill { background-color: #FFD700; }
+        #shield-fill { background-color: #00BFFF; }
+        /* Game Over/Start Message Box */
+        #message-box { position: absolute; top: 50%; left: 50%; transform: translate(-50%, -50%); background: rgba(0, 0, 0, 0.95); border: 3px solid #FF4500; border-radius: 10px; padding: 30px 40px; text-align: center; box-shadow: 0 0 40px rgba(255, 69, 0, 0.8); z-index: 1000; display: none; max-width: 90%; }
+        #message-box h2 { font-size: 2rem; margin-bottom: 10px; color: #FF4500; }
+        #message-box p { font-size: 1rem; margin-bottom: 15px; color: #CCC; }
+        .cta-button { padding: 12px 25px; background: #FF4500; color: white; border: none; border-radius: 8px; cursor: pointer; font-size: 1.1rem; font-weight: bold; transition: background 0.3s, transform 0.1s, box-shadow 0.3s; box-shadow: 0 5px #B22222; }
+        .cta-button:hover { background: #FF6347; box-shadow: 0 3px #B22222; transform: translateY(2px); }
+        .instructions-key { background: #333; padding: 2px 8px; border-radius: 4px; border: 1px solid #555; font-weight: bold; }
+        #high-scores { width: 100%; max-width: 600px; margin-top: 20px; background-color: #1A1A33; padding: 15px; border-radius: 8px; box-shadow: 0 0 10px rgba(0, 0, 0, 0.3); }
+        #high-scores h3 { font-size: 1.5rem; margin-bottom: 10px; text-align: center; color: #4CAF50; }
+        #score-list div { display: flex; justify-content: space-between; padding: 5px 0; border-bottom: 1px dashed rgba(255, 255, 255, 0.1); }
+        #score-list div:last-child { border-bottom: none; }
+    </style>
+</head>
+<body>
+
+    <div id="game-container">
+        
+        <div class="flex justify-between w-full max-w-[600px] mb-4 text-lg font-mono">
+            <span>TIME: <span id="current-time">0.0s</span></span>
+            <span>BEST: <span id="high-score">0.0s</span></span>
+        </div>
+
+        <div id="resource-panel" class="max-w-[600px]">
+            <div class="resource-bar-container">
+                <p>HEALTH (H)</p>
+                <div class="resource-bar"><div id="health-fill" class="resource-fill" style="width:100%;"></div></div>
+            </div>
+            <div class="resource-bar-container">
+                <p>ENERGY (E)</p>
+                <div class="resource-bar"><div id="energy-fill" class="resource-fill" style="width:100%;"></div></div>
+            </div>
+            <div class="resource-bar-container">
+                <p>SHIELD (S)</p>
+                <div class="resource-bar"><div id="shield-fill" class="resource-fill" style="width:100%;"></div></div>
+            </div>
+        </div>
+
+        <canvas id="gameCanvas" width="600" height="300"></canvas>
+        
+        <p class="text-sm mt-4 text-center text-gray-400 max-w-[600px] leading-relaxed">
+            **SACRIFICE ACTIONS:** Use <span class="instructions-key">1</span> (H > E), <span class="instructions-key">2</span> (E > S), <span class="instructions-key">3</span> (S > H). **Act strategically!**
+        </p>
+
+        <div id="high-scores">
+            <h3>Longest Survival Times (User ID: <span id="user-id-display">Connecting...</span>)</h3>
+            <div id="score-list">
+                <!-- Scores will be inserted here by JavaScript -->
+            </div>
+        </div>
+    </div>
+
+    <!-- Message Box for game over/start screen -->
+    <div id="message-box">
+        <h2 id="message-title">THE RESOURCE DRAIN</h2>
+        <p id="message-text">Maintain Health, Energy, and Shield. Each resource decays constantly. Only sacrifice can save you!</p>
+        <button id="start-button" class="cta-button">INITIATE CORE</button>
+    </div>
+
+    <script type="module">
+        // --- Firebase Setup and Initialization ---
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+        import { getFirestore, doc, setDoc, onSnapshot, collection, query, limit, getDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+        // Global environment variables
+        const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+        const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : null;
+        const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+        let app, db, auth;
+        let userId = 'loading';
+        let userLocalHighScore = 0, isAuthReady = false;
+
+        if (firebaseConfig) {
+            try {
+                app = initializeApp(firebaseConfig);
+                db = getFirestore(app);
+                auth = getAuth(app);
+                
+                // Authenticate user and initialize data
+                onAuthStateChanged(auth, async (user) => {
+                    if (user) {
+                        userId = user.uid;
+                        document.getElementById('user-id-display').textContent = userId.substring(0, 8) + '...';
+                        isAuthReady = true;
+                        await fetchUserHighScore();
+                        setupPublicScoresListener();
+                    } else {
+                        if (initialAuthToken) await signInWithCustomToken(auth, initialAuthToken);
+                        else await signInAnonymously(auth);
+                    }
+                });
+            } catch (error) {
+                console.error("Firebase Init Error:", error);
+                document.getElementById('user-id-display').textContent = 'Error';
+            }
+        } else {
+            // Local mode if no Firebase config provided
+            isAuthReady = true;
+            userId = 'anon-local';
+            document.getElementById('user-id-display').textContent = 'Local Mode';
+        }
+
+        const PUBLIC_SCORES_PATH = `artifacts/${appId}/public/data/sacrifice_scores`;
+        const USER_DATA_PATH = (uid) => `artifacts/${appId}/users/${uid}/game_data/sacrifice_data`;
+
+        // Retrieve user's high score from Firestore.
+        async function fetchUserHighScore() {
+            if (!db || !userId || userId === 'loading') return;
+            try {
+                const docSnap = await getDoc(doc(db, USER_DATA_PATH(userId)));
+                if (docSnap.exists()) {
+                    userLocalHighScore = docSnap.data().highScore || 0;
+                    document.getElementById('high-score').textContent = userLocalHighScore.toFixed(1) + 's';
+                } else userLocalHighScore = 0;
+            } catch (e) { console.error("Error fetching score:", e); }
+        }
+
+        // Saves score to both private and public lists.
+        async function saveScore(time) {
+            if (!db || !userId || !isAuthReady || userId === 'anon-local') return;
+
+            // 1. Update Private Score
+            try {
+                if (time > userLocalHighScore) {
+                    userLocalHighScore = time;
+                    document.getElementById('high-score').textContent = time.toFixed(1) + 's';
+                    await setDoc(doc(db, USER_DATA_PATH(userId)), { highScore: time, lastPlayed: new Date() }, { merge: true });
+                }
+            } catch (e) { console.error("Error updating private score:", e); }
+
+            // 2. Add/Update Public Scoreboard
+            try {
+                await setDoc(doc(db, PUBLIC_SCORES_PATH, userId), { score: time, userId: userId, timestamp: new Date() }, { merge: true }); 
+            } catch (e) { console.error("Error updating public score:", e); }
+        }
+
+        // Sets up real-time listener for the public high score list.
+        function setupPublicScoresListener() {
+            if (!db || !isAuthReady) return;
+            const q = query(collection(db, PUBLIC_SCORES_PATH), limit(5));
+
+            onSnapshot(q, (snapshot) => {
+                let scores = [];
+                snapshot.forEach((doc) => scores.push(doc.data()));
+                scores.sort((a, b) => b.score - a.score); // Sort client-side
+                renderScores(scores);
+            }, (error) => {
+                console.error("Error listening to scores:", error);
+                document.getElementById('score-list').innerHTML = '<p class="text-red-400 text-center">Failed to load scores.</p>';
+            });
+        }
+
+        // Renders the fetched scores into the UI list.
+        function renderScores(scores) {
+            const listElement = document.getElementById('score-list');
+            listElement.innerHTML = ''; 
+            
+            scores.forEach((item, index) => {
+                const isYou = item.userId === userId;
+                const div = document.createElement('div');
+                div.innerHTML = `<span>#${index + 1} ${isYou ? '👑 YOU' : item.userId.substring(0, 8) + '...'}</span><span class="${isYou ? 'text-yellow-400' : ''}">${item.score.toFixed(1)}s</span>`;
+                listElement.appendChild(div);
+            });
+        }
+
+        // --- Game Logic & Canvas ---
+        const canvas = document.getElementById('gameCanvas');
+        const ctx = canvas.getContext('2d');
+        const messageBox = document.getElementById('message-box');
+        const startButton = document.getElementById('start-button');
+        const currentTimeDisplay = document.getElementById('current-time');
+        
+        // Resource Fill Elements
+        const healthFill = document.getElementById('health-fill');
+        const energyFill = document.getElementById('energy-fill');
+        const shieldFill = document.getElementById('shield-fill');
+
+        // Game Constants
+        const MAX_RESOURCE = 100;
+        const DECAY_RATE = 0.15; // Rate of decay per frame
+        const SACRIFICE_COST = 10;
+        const SACRIFICE_GAIN = 15;
+        const HAZARD_MIN_INTERVAL = 300; // Frames
+        const HAZARD_MAX_INTERVAL = 600; // Frames
+        const COOLDOWN_FRAMES = 15; // 15 frames (~0.25 seconds)
+
+        // Game State
+        let isPlaying = false;
+        let survivalTime = 0;
+        let frameCount = 0;
+        let nextHazardFrame = 0;
+        let cooldownTimer = 0; 
+        let lastInputTime = 0; // Tracks time of last successful sacrifice (for stasis check)
+        let resources = { health: MAX_RESOURCE, energy: MAX_RESOURCE, shield: MAX_RESOURCE };
+        
+        let lastTimestamp = 0;
+        const FPS = 60;
+        const frameDuration = 1000 / FPS;
+
+
+        // Updates the UI resource bars.
+        function renderResources() {
+            healthFill.style.width = resources.health + '%';
+            energyFill.style.width = resources.energy + '%';
+            shieldFill.style.width = resources.shield + '%';
+            
+            // Apply danger colors to bars if low
+            healthFill.style.backgroundColor = resources.health < 25 ? '#FF4500' : '#FF6B6B';
+            energyFill.style.backgroundColor = resources.energy < 25 ? '#FFA500' : '#FFD700';
+            shieldFill.style.backgroundColor = resources.shield < 25 ? '#1E90FF' : '#00BFFF';
+        }
+
+        // Performs resource exchange: costResource -> gainResource.
+        function sacrifice(costResource, gainResource) {
+            if (!isPlaying || cooldownTimer > 0) { 
+                if (cooldownTimer > 0) displayCanvasMessage(`COOLDOWN: Wait ${cooldownTimer} frames`, 'shield');
+                return; 
+            }
+
+            if (resources[costResource] >= SACRIFICE_COST) {
+                // Apply changes, set cooldown and input time
+                resources[costResource] = Math.max(0, resources[costResource] - SACRIFICE_COST);
+                resources[gainResource] = Math.min(MAX_RESOURCE, resources[gainResource] + SACRIFICE_GAIN);
+                cooldownTimer = COOLDOWN_FRAMES; 
+                lastInputTime = survivalTime; 
+
+                flashEffect(gainResource);
+            } else {
+                displayCanvasMessage(`NO ${costResource.toUpperCase()} TO SACRIFICE`, 'gameover');
+            }
+        }
+        
+        // Sets the frame for the next random hazard.
+        function scheduleNextHazard() {
+            const randomFrames = Math.floor(Math.random() * (HAZARD_MAX_INTERVAL - HAZARD_MIN_INTERVAL + 1)) + HAZARD_MIN_INTERVAL;
+            nextHazardFrame = frameCount + randomFrames;
+        }
+
+        // Deals random damage to a random resource.
+        function triggerHazard() {
+            const damage = Math.floor(Math.random() * 10) + 5; // 5 to 15 damage
+            const target = ['health', 'energy', 'shield'][Math.floor(Math.random() * 3)];
+            
+            resources[target] = Math.max(0, resources[target] - damage);
+            displayCanvasMessage(`CRITICAL HIT: -${damage} ${target.toUpperCase()}`, target);
+            scheduleNextHazard();
+        }
+
+        let flashTimer = 0, flashColor = '';
+        // Controls the visual flash on sacrifice.
+        function flashEffect(resourceType) {
+            flashTimer = 15;
+            switch (resourceType) {
+                case 'health': flashColor = '#FF6B6B'; break;
+                case 'energy': flashColor = '#FFD700'; break;
+                case 'shield': flashColor = '#00BFFF'; break;
+                default: flashColor = '#FFFFFF';
+            }
+        }
+
+        let canvasMessage = '', messageTimer = 0, messageColor = '';
+        // Displays a temporary message on the canvas.
+        function displayCanvasMessage(text, resourceType) {
+            canvasMessage = text;
+            messageTimer = 60; // Display for 1 second
+            switch (resourceType) {
+                case 'health': messageColor = '#FF6B6B'; break;
+                case 'energy': messageColor = '#FFD700'; break;
+                case 'shield': messageColor = '#00BFFF'; break;
+                case 'gameover': messageColor = '#FF4500'; break;
+                default: messageColor = '#E0E0FF';
+            }
+        }
+
+        // Resets game variables and starts the loop.
+        function resetGame() {
+            resources = { health: MAX_RESOURCE, energy: MAX_RESOURCE, shield: MAX_RESOURCE };
+            survivalTime = frameCount = flashTimer = messageTimer = cooldownTimer = lastInputTime = 0;
+            scheduleNextHazard();
+            renderResources();
+            messageBox.style.display = 'none';
+            isPlaying = true;
+            lastTimestamp = performance.now();
+            requestAnimationFrame(gameLoop);
+        }
+
+        // Handles game over state.
+        function gameOver(reason) {
+            isPlaying = false;
+            let message = '', title = "SYSTEM FAILURE";
+
+            // Set messages based on failure reason
+            if (reason === 'no-input') {
+                message = "NO INPUT DETECTED. The Vessel has entered a stasis lock and died.";
+                title = "STASIS LOCK";
+            } else if (reason === 'health') {
+                message = "HEALTH DEPLETED. The Vessel's physical form failed.";
+            } else if (reason === 'energy') {
+                message = "ENERGY ZERO. All systems shut down.";
+            } else if (reason === 'shield') {
+                message = "SHIELD COLLAPSE. Catastrophic external breach.";
+            } else {
+                 message = "Vessel lost. Unknown error.";
+                 title = "UNKNOWN FAILURE";
+            }
+
+            // Update UI elements
+            messageBox.style.display = 'block';
+            document.getElementById('message-title').textContent = title;
+            document.getElementById('message-text').innerHTML = `${message}<br><br>Survival Time: <span class="text-green-400 font-bold text-2xl">${survivalTime.toFixed(1)}s</span>. ${survivalTime > userLocalHighScore ? '<p class="text-yellow-400 font-semibold mt-2">NEW LONGEST RUN!</p>' : ''}<p class="mt-4">Press 'PLAY AGAIN' or SPACE to restart.</p>`;
+            startButton.textContent = "PLAY AGAIN";
+            
+            if (survivalTime > 0) saveScore(survivalTime);
+        }
+
+        // Main game state update: decay, input check, hazard check.
+        function update() {
+            frameCount++;
+            survivalTime = frameCount / FPS;
+            currentTimeDisplay.textContent = survivalTime.toFixed(1) + 's';
+
+            // Game Over: No Input Check (2 seconds)
+            if (isPlaying && survivalTime >= 2 && (survivalTime - lastInputTime) >= 2) {
+                gameOver('no-input');
+                return;
+            }
+
+            // Constant Decay
+            resources.health = Math.max(0, resources.health - DECAY_RATE);
+            resources.energy = Math.max(0, resources.energy - DECAY_RATE);
+            resources.shield = Math.max(0, resources.shield - DECAY_RATE);
+
+            // Hazard Check
+            if (frameCount >= nextHazardFrame) triggerHazard();
+
+            // Game Over: Resource Depleted Check
+            if (resources.health <= 0) { gameOver('health'); return; }
+            if (resources.energy <= 0) { gameOver('energy'); return; }
+            if (resources.shield <= 0) { gameOver('shield'); return; }
+
+            renderResources();
+            
+            // Decrement timers
+            if (flashTimer > 0) flashTimer--;
+            if (messageTimer > 0) messageTimer--;
+            if (cooldownTimer > 0) cooldownTimer--;
+        }
+
+        // Draws the character, aura, shield, and indicators.
+        function draw() {
+            ctx.fillStyle = '#1A1A33';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+            const centerX = canvas.width / 2, centerY = canvas.height / 2;
+            const healthRatio = resources.health / MAX_RESOURCE;
+
+            // 1. HEALTH/DANGER VISUALIZATION (Red Aura)
+            const dangerIntensity = 1 - healthRatio;
+            const redAuraAlpha = Math.min(0.8, dangerIntensity * 1.5);
+            if (redAuraAlpha > 0.05) {
+                ctx.fillStyle = `rgba(255, 69, 0, ${redAuraAlpha})`;
+                const pulse = Math.sin(frameCount * 0.1) * 3 + 85; 
+                ctx.beginPath();
+                ctx.arc(centerX, centerY, pulse, 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            // 2. SHIELD VISUALIZATION (Outer Energy Field)
+            const shieldRatio = resources.shield / MAX_RESOURCE;
+            const shieldAlpha = shieldRatio * 0.8;
+            const shieldColor = `rgba(0, 191, 255, ${shieldAlpha})`;
+            const shieldRadius = 60 + (1 - shieldRatio) * 15;
+            
+            ctx.strokeStyle = flashTimer > 0 ? flashColor : shieldColor;
+            ctx.lineWidth = 4;
+            ctx.beginPath();
+            ctx.arc(centerX, centerY, shieldRadius, 0, Math.PI * 2);
+            ctx.stroke();
+
+            // 3. Draw Character Base (The "Vessel")
+            ctx.fillStyle = '#444466'; 
+            ctx.beginPath(); // Head
+            ctx.arc(centerX, centerY - 60, 20, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.fillRect(centerX - 15, centerY - 40, 30, 80); // Body
+            
+            ctx.lineWidth = 5; // Arms
+            ctx.strokeStyle = '#444466';
+            ctx.beginPath();
+            ctx.moveTo(centerX - 15, centerY - 20); ctx.lineTo(centerX - 40, centerY + 20);
+            ctx.moveTo(centerX + 15, centerY - 20); ctx.lineTo(centerX + 40, centerY + 20);
+            ctx.stroke();
+
+            // 4. Draw Core/Energy Indicators
+            ctx.fillStyle = flashTimer > 0 ? flashColor : '#E0E0FF'; // Energy Core
+            ctx.beginPath();
+            ctx.arc(centerX, centerY + 10, 10, 0, Math.PI * 2);
+            ctx.fill();
+            
+            ctx.fillStyle = resources.energy > 25 ? '#FFD700' : '#8B0000'; // Eyes
+            ctx.beginPath();
+            ctx.arc(centerX - 8, centerY - 65, 3, 0, Math.PI * 2);
+            ctx.arc(centerX + 8, centerY - 65, 3, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Draw Message Overlay
+            if (messageTimer > 0 && canvasMessage) {
+                ctx.fillStyle = messageColor;
+                ctx.font = 'bold 24px Inter, sans-serif';
+                ctx.textAlign = 'center';
+                ctx.shadowColor = messageColor;
+                ctx.shadowBlur = 10;
+                ctx.fillText(canvasMessage, canvas.width / 2, canvas.height / 2 - 100);
+                ctx.shadowBlur = 0; 
+            }
+
+            // Draw Cooldown Indicator
+            if (cooldownTimer > 0) {
+                const totalCooldown = COOLDOWN_FRAMES;
+                const percent = cooldownTimer / totalCooldown;
+                const barLength = 100;
+                const currentLength = barLength * percent;
+                
+                ctx.fillStyle = '#FF4500'; 
+                ctx.fillRect(canvas.width / 2 - barLength / 2, canvas.height - 30, barLength, 10);
+                
+                ctx.fillStyle = '#FFA500'; 
+                ctx.fillRect(canvas.width / 2 - barLength / 2, canvas.height - 30, currentLength, 10);
+                
+                ctx.strokeStyle = '#E0E0FF';
+                ctx.strokeRect(canvas.width / 2 - barLength / 2, canvas.height - 30, barLength, 10);
+            }
+        }
+
+        // Main animation loop.
+        function gameLoop(timestamp) {
+            if (!isPlaying) return;
+
+            const delta = timestamp - lastTimestamp;
+            if (delta > frameDuration) {
+                update();
+                draw();
+                lastTimestamp = timestamp - (delta % frameDuration);
+            }
+            
+            requestAnimationFrame(gameLoop);
+        }
+
+        // --- Event Listeners ---
+
+        document.addEventListener('keydown', (e) => {
+            if (e.code === 'Digit1') { e.preventDefault(); sacrifice('health', 'energy'); }
+            else if (e.code === 'Digit2') { e.preventDefault(); sacrifice('energy', 'shield'); }
+            else if (e.code === 'Digit3') { e.preventDefault(); sacrifice('shield', 'health'); }
+            else if (e.code === 'Space' && !isPlaying) { e.preventDefault(); resetGame(); }
+        });
+
+        canvas.addEventListener('touchstart', (e) => {
+            if (!isPlaying) return;
+            e.preventDefault();
+            const touchX = e.touches[0].clientX;
+            const canvasRect = canvas.getBoundingClientRect();
+            const relativeX = touchX - canvasRect.left;
+            
+            if (relativeX < canvas.width / 3) sacrifice('health', 'energy');
+            else if (relativeX < (canvas.width * 2) / 3) sacrifice('energy', 'shield');
+            else sacrifice('shield', 'health');
+        });
+
+        startButton.addEventListener('click', resetGame);
+        
+        // Initial setup on load
+        window.onload = () => {
+            messageBox.style.display = 'block';
+            renderResources();
+        }
+
+    </script>
+</body>
+</html>
